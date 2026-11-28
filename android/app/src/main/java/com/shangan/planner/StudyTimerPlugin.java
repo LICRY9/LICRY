@@ -70,13 +70,10 @@ public class StudyTimerPlugin extends Plugin {
 
     @PluginMethod
     public void start(PluginCall call) {
-        if (!canOverlay()) {
-            JSObject ret = new JSObject();
-            ret.put("granted", false);
-            ret.put("reason", "noOverlayPermission");
-            call.resolve(ret);
-            return;
-        }
+        /* 关键：即使没有悬浮窗权限也要启动服务。
+           服务会照常跑前台通知，通知栏里能看到实时时间；胶囊则等授权后再出现。
+           早先的写法在这里直接 return，导致没授权时连通知栏计时都没有。 */
+        boolean overlay = canOverlay();
         JSObject d = call.getData();
         Intent i = new Intent(getContext(), OverlayService.class);
         i.setAction(OverlayService.ACTION_START);
@@ -85,6 +82,7 @@ public class StudyTimerPlugin extends Plugin {
         i.putExtra("mode", d.optString("mode", "up"));
         i.putExtra("startAt", d.optLong("startAt", System.currentTimeMillis()));
         i.putExtra("targetSec", d.optInt("targetSec", 0));
+        i.putExtra("bubble", d.optBoolean("bubble", true));
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 getContext().startForegroundService(i);
@@ -93,22 +91,59 @@ public class StudyTimerPlugin extends Plugin {
             }
         } catch (Exception e) {
             JSObject ret = new JSObject();
-            ret.put("granted", true);
+            ret.put("granted", false);
+            ret.put("overlay", false);
             ret.put("reason", "startFailed:" + e.getClass().getSimpleName());
             call.resolve(ret);
             return;
         }
         JSObject ret = new JSObject();
         ret.put("granted", true);
+        ret.put("overlay", overlay);
+        call.resolve(ret);
+    }
+
+    /** 计时进行中被系统杀掉后，JS 重建页面时用这个恢复胶囊 */
+    @PluginMethod
+    public void isRunning(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("running", OverlayService.isAlive());
+        ret.put("overlay", canOverlay());
+        call.resolve(ret);
+    }
+
+    /** 直接打开系统悬浮窗授权页（计时卡上的常驻开关用） */
+    @PluginMethod
+    public void openSettings(PluginCall call) {
+        requestPermission(call);
+    }
+
+    /** 安卓 13+ 要单独给通知权限，否则前台服务那条通知会被系统吞掉 */
+    @PluginMethod
+    public void requestNotify(PluginCall call) {
+        boolean granted = true;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                granted = getContext().checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                if (!granted && getActivity() != null) {
+                    getActivity().requestPermissions(
+                            new String[]{"android.permission.POST_NOTIFICATIONS"}, 9001);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
         call.resolve(ret);
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
         try {
-            Intent i = new Intent(getContext(), OverlayService.class);
-            i.setAction(OverlayService.ACTION_STOP);
-            getContext().startService(i);
+            /* 用 stopService 而不是 startService(ACTION_STOP)：
+               应用退到后台后再 startService 会被系统拦掉，胶囊就关不干净。 */
+            getContext().stopService(new Intent(getContext(), OverlayService.class));
         } catch (Exception ignored) {
         }
         call.resolve(new JSObject());

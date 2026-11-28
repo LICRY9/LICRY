@@ -4,6 +4,7 @@
    ========================================================== */
 
 const KEY = 'shangan.planner.v1';
+const APP_VER = 'v1.3';
 const DEFAULT_EXAM = '2027-12-18';
 const WD_CN = ['日', '一', '二', '三', '四', '五', '六'];
 const DEFAULT_SUBJECTS = ['政治', '英语', '数学', '专业课'];
@@ -35,19 +36,26 @@ const Native = (() => {
     requestPermission: () => Promise.resolve({ granted: true })
   };
   let plugin = null;
-  try {
-    if (/[?&]native=1/.test(location.search)) plugin = stub;
-    else if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
-      plugin = window.Capacitor.registerPlugin('StudyTimer');
-    }
-  } catch (e) { plugin = null; }
+  /* 懒检测：Capacitor 的注入时机偶尔晚于首屏脚本执行，
+     如果只在加载那一刻判断一次，按钮会永远不出现。 */
+  function ensure() {
+    if (plugin) return plugin;
+    try {
+      if (/[?&]native=1/.test(location.search)) plugin = stub;
+      else if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
+        plugin = window.Capacitor.registerPlugin('StudyTimer');
+      }
+    } catch (e) { plugin = null; }
+    return plugin;
+  }
   return {
-    ready: () => !!plugin,
+    ready: () => !!ensure(),
     call(name, opts) {
-      if (!plugin) return Promise.resolve(null);
+      const p = ensure();
+      if (!p) return Promise.resolve(null);
       try {
-        const p = plugin[name](opts || {});
-        return (p && typeof p.catch === 'function') ? p.catch(() => null) : Promise.resolve(p);
+        const r = p[name](opts || {});
+        return (r && typeof r.catch === 'function') ? r.catch(() => null) : Promise.resolve(r);
       } catch (e) { return Promise.resolve(null); }
     }
   };
@@ -61,51 +69,73 @@ function vibrate(kind) {
   } catch (e) {}
 }
 
-function syncOverlay() {
-  if (!Native.ready() || !state.overlayOn) return Promise.resolve();
+/* 计时一启动就把原生前台服务拉起来：
+   有悬浮窗权限 → 屏幕上有胶囊；没有权限 → 通知栏里照样走时间。
+   两者都不需要用户额外点任何东西。 */
+function syncTimerService() {
+  if (!Native.ready()) return Promise.resolve(null);
   const run = state.running;
-  if (!run) { Native.call('stop'); return Promise.resolve(); }
+  if (!run) { Native.call('stop'); return Promise.resolve(null); }
   const s = state.subjects.find(x => x.id === run.sid);
   return Native.call('start', {
     label: s ? s.name : '学习',
     startAt: run.start,
     mode: run.mode,
     targetSec: run.targetSec,
+    bubble: state.bubbleOn,
     typeLabel: KIND_META[run.mode === 'exam' ? 'exam' : run.type].label
   }).then(r => {
-    /* 权限被收回或服务起不来时，把开关回正 */
-    if (r && r.granted === false) {
-      state.overlayOn = false;
-      state.overlayPref = false;
+    if (r && r.overlay === false && state.bubbleOn) {
+      /* 权限被系统收回了，把开关回正，别让用户以为开着 */
+      state.bubbleOn = false;
       save();
       render();
     }
+    return r;
   });
 }
 
-async function toggleOverlay() {
-  if (!state.running) { toast('先开始计时，再开悬浮窗'); return; }
-  if (!Native.ready()) { toast('悬浮窗只在手机上可用'); return; }
-  if (state.overlayOn) {
-    state.overlayOn = false;
-    state.overlayPref = false;
+/* 计时卡上的常驻开关：开胶囊。没权限就跳系统页，回来自动续上。 */
+async function toggleBubble() {
+  if (!Native.ready()) { toast('悬浮胶囊只在手机上可用'); return; }
+  if (!state.notifyAsked) { state.notifyAsked = true; save(); }
+  Native.call('requestNotify');   // 顺便把通知权限要了，通知栏那条才不会被吞
+  if (state.bubbleOn) {
+    state.bubbleOn = false;
     save();
-    Native.call('stop');
+    if (state.running) syncTimerService();   // 通知栏保留，只关胶囊
     render();
+    toast('胶囊已关，通知栏继续计时');
     return;
   }
   let r = await Native.call('checkPermission');
-  if (!r || !r.granted) r = await Native.call('requestPermission');
   if (!r || !r.granted) {
-    toast('请允许「显示在其他应用上层」后再回来点一次');
+    await Native.call('requestPermission');
+    state.bubblePending = true;
+    save();
+    toast('打开「显示在其他应用上层」的开关，返回后自动生效');
     return;
   }
-  state.overlayOn = true;
-  state.overlayPref = true;
+  state.bubbleOn = true;
+  state.bubblePending = false;
   save();
-  syncOverlay();
+  if (state.running) syncTimerService();
   render();
-  toast('悬浮窗已开启，切到其他应用也能看到');
+  toast('已开启，之后每次计时都会自动出现');
+}
+
+/* 从系统设置页返回时补一次权限确认 */
+async function resumeBubbleCheck() {
+  if (!Native.ready() || !state.bubblePending) return;
+  const r = await Native.call('checkPermission');
+  if (r && r.granted) {
+    state.bubbleOn = true;
+    state.bubblePending = false;
+    save();
+    if (state.running) syncTimerService();
+    render();
+    toast('悬浮胶囊已开启');
+  }
 }
 const $ = id => document.getElementById(id);
 
@@ -192,8 +222,8 @@ function normalize(s) {
         targetSec: Math.max(0, Math.round(Number(r.targetSec) || 0))
       }
     : null;
-  out.overlayOn = !!out.overlayOn;
-  out.overlayPref = !!out.overlayPref;
+  out.bubbleOn = !!(out.bubbleOn || out.overlayOn || out.overlayPref);
+  out.bubblePending = !!out.bubblePending;
 
   out.viewDate = todayISO();
   if (!['today', 'plan', 'long', 'stats'].includes(out.tab)) out.tab = 'today';
@@ -483,6 +513,12 @@ function longView() {
     <div class="sec">
       <div class="sec-head"><h3>数据</h3><span class="line"></span></div>
       <div class="list">
+        <div class="task" data-act="overlay"><div class="t-body">
+          <p class="t-title" style="color:var(--ink-2)">屏幕悬浮胶囊</p>
+          <span class="t-meta">${state.bubbleOn
+            ? '已开启 · 计时时会浮在屏幕上，点一下能回到应用'
+            : '未开启 · 授权后计时胶囊会浮在屏幕上方，切到别的应用也看得见'}</span>
+        </div></div>
         <div class="task" data-act="export"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">导出备份</p>
           <span class="t-meta">换手机或重装应用前，先复制这段数据保存</span>
@@ -493,7 +529,7 @@ function longView() {
         </div></div>
       </div>
     </div>
-    <p class="hint">所有数据只保存在这台手机上，不会上传到任何服务器。</p>
+    <p class="hint">版本 ${APP_VER} · 所有数据只保存在这台手机上，不会上传到任何服务器。</p>
   </div>`;
 }
 
@@ -576,6 +612,10 @@ function timerCard() {
     ${picker}
     <div class="sub-chips">${chips}</div>
     <p class="timer-hint">${hint}</p>
+    ${Native.ready() ? `<div class="timer-foot ov-foot">
+      <button class="chip-ov ${state.bubbleOn ? 'on' : ''}" data-act="overlay">${state.bubbleOn ? '悬浮胶囊已开' : '开启悬浮胶囊'}</button>
+      <span class="timer-goal">${state.bubbleOn ? '计时时自动浮在屏幕上' : '切到别的应用也能看时间'}</span>
+    </div>` : ''}
   </div>`;
 }
 
@@ -591,7 +631,7 @@ function runningCard(run, todaySec) {
   const modeTag = run.mode === 'exam' ? '模考' : (run.mode === 'down' ? '倒计时' : '正计时');
 
   const ov = Native.ready()
-    ? `<button class="chip-ov ${state.overlayOn ? 'on' : ''}" data-act="overlay">${state.overlayOn ? '悬浮窗已开' : '开悬浮窗'}</button>`
+    ? `<button class="chip-ov ${state.bubbleOn ? 'on' : ''}" data-act="overlay">${state.bubbleOn ? '胶囊已开' : '开悬浮胶囊'}</button>`
     : '';
 
   return `<div class="card timer running">
@@ -631,9 +671,14 @@ function startTimer(sid) {
     mode,
     targetSec
   };
-  if (state.overlayPref) state.overlayOn = true;
   save();
-  syncOverlay();
+  /* 第一次计时时顺手把通知权限要了，之后通知栏才能显示时间 */
+  if (!state.notifyAsked && Native.ready()) {
+    state.notifyAsked = true;
+    save();
+    Native.call('requestNotify');
+  }
+  syncTimerService();
   render();
   vibrate('tap');
 }
@@ -662,7 +707,6 @@ function stopTimer() {
   if (!state.running) return;
   const s = state.subjects.find(x => x.id === state.running.sid);
   const sec = flushRunning();
-  state.overlayOn = false;
   Native.call('stop');
   save(); render();
   vibrate('tap');
@@ -675,12 +719,11 @@ function finishCountdown() {
   const run = state.running;
   if (!run) return;
   const s = state.subjects.find(x => x.id === run.sid);
-  const hadOverlay = state.overlayOn;
+  const hadOverlay = state.bubbleOn;
   const sec = flushRunning(run.targetSec);
-  state.overlayOn = false;
   Native.call('stop');
   save(); render();
-  if (!hadOverlay) vibrate('done');   // 悬浮窗开着时服务已经震过了
+  if (!hadOverlay) vibrate('done');   // 胶囊开着时服务已经震过了
   const who = s ? s.name : '';
   toast(`${who} ${run.mode === 'exam' ? '模考' : '倒计时'}结束 · ${fmtMin(sec)} 已记录`);
 }
@@ -1081,7 +1124,20 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   render();
   if (needFinish) finishCountdown();
-  else if (state.running) syncOverlay();
+  else if (state.running) syncTimerService();
+
+  /* 从系统设置页（悬浮窗授权）返回时补一次确认 */
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      resumeBubbleCheck();
+      /* 期间原生侧已经到点的话，这边也要收尾 */
+      const run = state.running;
+      if (run && run.mode !== 'up' && run.targetSec > 0 &&
+          (Date.now() - run.start) / 1000 >= run.targetSec) {
+        finishCountdown();
+      }
+    }
+  });
 
   $('tabbar').addEventListener('click', e => {
     const btn = e.target.closest('.tab');
@@ -1132,7 +1188,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (act === 'backToday') { state.viewDate = todayISO(); save(); render(); return; }
     if (act === 'startTimer') { startTimer(el.dataset.id); return; }
     if (act === 'stopTimer') { stopTimer(); return; }
-    if (act === 'overlay') { toggleOverlay(); return; }
+    if (act === 'overlay') { toggleBubble(); return; }
     if (act === 'timerType') { timerUI.type = el.dataset.v; render(); return; }
     if (act === 'timerMode') { timerUI.mode = el.dataset.v; render(); return; }
     if (act === 'targetMin') {

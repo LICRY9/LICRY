@@ -55,6 +55,14 @@ public class OverlayService extends Service {
     private String label = "学习";
     private String typeLabel = "学习";
     private boolean fired = false;
+    private boolean bubbleWanted = true;
+
+    /* 让 JS 侧能问一句"服务还活着吗"，页面被重建后据此恢复胶囊 */
+    private static volatile boolean alive = false;
+
+    public static boolean isAlive() {
+        return alive;
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -64,6 +72,7 @@ public class OverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        alive = true;
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         createChannel();
     }
@@ -85,6 +94,7 @@ public class OverlayService extends Service {
             long s = intent.getLongExtra("startAt", 0L);
             startAt = s > 0 ? s : System.currentTimeMillis();
             targetSec = intent.getIntExtra("targetSec", 0);
+            bubbleWanted = intent.getBooleanExtra("bubble", true);
             fired = false;
         }
 
@@ -106,6 +116,7 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        alive = false;
         stopTicking();
         removeBubble();
         super.onDestroy();
@@ -197,6 +208,7 @@ public class OverlayService extends Service {
     }
 
     private void showBubble() {
+        if (!bubbleWanted) { removeBubble(); return; }
         if (!canOverlay()) return;
         if (bubble != null) {
             if (tvName != null) tvName.setText(label);
@@ -352,7 +364,7 @@ public class OverlayService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(label + " · " + typeLabel)
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
@@ -372,6 +384,7 @@ public class OverlayService extends Service {
     /* ---------- 收尾 ---------- */
 
     private void shutdown() {
+        alive = false;
         stopTicking();
         removeBubble();
         try {

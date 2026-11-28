@@ -101,9 +101,10 @@ public final class Vib {
         /* 四级：老接口，给个长一点的时长硬震 */
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(done ? 1400L : 200L);
+                long ms = longTest ? 2200L : (done ? 1400L : 200L);
+                v.vibrate(ms);
             } else {
-                v.vibrate(done ? pattern : 200L, -1);
+                v.vibrate(pattern, -1);
             }
             lastPath = "duration";
             return "ok:duration";

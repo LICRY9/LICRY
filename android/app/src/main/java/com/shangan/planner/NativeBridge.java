@@ -42,6 +42,8 @@ public class NativeBridge {
             o.put("running", OverlayService.isAlive());
             o.put("sdk", Build.VERSION.SDK_INT);
             o.put("vibrator", hasVibrator());
+            o.put("probe", Vib.probe(ctx));
+            o.put("path", Vib.lastPath());
             return o.toString();
         } catch (Exception e) {
             return "{\"ok\":false}";
@@ -56,10 +58,20 @@ public class NativeBridge {
     @JavascriptInterface
     public boolean hasVibrator() {
         try {
-            Vibrator v = StudyTimerPlugin.pickVibrator(ctx);
+            Vibrator v = Vib.pick(ctx);
             return v != null && v.hasVibrator();
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /** 机型震动现状，字符串直接显示给用户看 */
+    @JavascriptInterface
+    public String vibratorInfo() {
+        try {
+            return Vib.probe(ctx);
+        } catch (Exception e) {
+            return "读取失败";
         }
     }
 
@@ -141,21 +153,7 @@ public class NativeBridge {
     @JavascriptInterface
     public String vibrate(String kind) {
         try {
-            Vibrator v = StudyTimerPlugin.pickVibrator(ctx);
-            if (v == null) return "noService";
-            if (!v.hasVibrator()) return "noVibrator";
-            boolean done = "done".equals(kind);
-            long[] pattern = done
-                    ? new long[]{0, 500, 200, 500, 200, 500}
-                    : new long[]{0, 90};
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                int[] amps = new int[pattern.length];
-                for (int k = 0; k < amps.length; k++) amps[k] = (k % 2 == 1) ? 255 : 0;
-                v.vibrate(android.os.VibrationEffect.createWaveform(pattern, amps, -1));
-            } else {
-                v.vibrate(pattern, -1);
-            }
-            return "ok";
+            return Vib.buzz(ctx, kind == null ? "tap" : kind);
         } catch (Exception e) {
             return "fail:" + e.getClass().getSimpleName();
         }

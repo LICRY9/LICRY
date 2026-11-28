@@ -4,7 +4,7 @@
    ========================================================== */
 
 const KEY = 'shangan.planner.v1';
-const APP_VER = 'v1.5';
+const APP_VER = 'v1.6';
 const DEFAULT_EXAM = '2027-12-18';
 const WD_CN = ['日', '一', '二', '三', '四', '五', '六'];
 const DEFAULT_SUBJECTS = ['政治', '英语', '数学', '专业课'];
@@ -70,8 +70,10 @@ const Native = (() => {
       }
       if (name === 'stop') { a.stop(); return Promise.resolve({}); }
       if (name === 'vibrate') {
-        const r = a.vibrate(o.kind || 'tap');
-        return Promise.resolve({ ok: r === 'ok', reason: r === 'ok' ? null : r });
+        /* 原生返回 "ok:alarm" 这类带策略的结果，前缀 ok 即视为已触发 */
+        const r = String(a.vibrate(o.kind || 'tap'));
+        const ok = r.indexOf('ok') === 0;
+        return Promise.resolve({ ok: ok, reason: ok ? null : r, path: ok ? r.slice(3) : '' });
       }
       if (name === 'checkPermission') return Promise.resolve({ granted: !!a.hasOverlay() });
       if (name === 'requestPermission') {
@@ -139,17 +141,18 @@ async function diagDetail() {
   if (!s) {
     diagInfo = `通道 ${c} · 原生没有响应`;
   } else {
-    diagInfo = `通道 ${c} · 安卓 ${s.sdk} · 悬浮窗${s.overlay ? '已开' : '未开'} · 马达${s.vibrator ? '正常' : '不可用'} · 服务${s.running ? '运行中' : '已停'}`;
+    diagInfo = `通道 ${c} · 安卓 ${s.sdk} · 悬浮窗${s.overlay ? '已开' : '未开'}`
+      + ` · ${s.probe || ('马达' + (s.vibrator ? '正常' : '不可用'))}`
+      + ` · 服务${s.running ? '运行中' : '已停'}`;
   }
   render();
 }
 
 /* 只震动，不发声：自习室里不能出声。
-   原生和网页两条路都试一遍——原来原生失败就直接 return，等于彻底没震。
-   同一时刻的两次震动会被系统合并，不会变双倍。 */
+   原生和网页两条路都试一遍——原来原生失败就直接 return，等于彻底没震。 */
 function vibrate(kind) {
   const done = kind === 'done';
-  const pattern = done ? [0, 500, 200, 500, 200, 500] : 90;
+  const pattern = done ? [0, 450, 180, 450, 180, 450] : 120;
   try {
     if (Native.ready()) Native.call('vibrate', { kind: kind || 'tap' });
   } catch (e) {}
@@ -158,15 +161,29 @@ function vibrate(kind) {
   } catch (e) {}
 }
 
-/* 给用户一个自测入口：震不出来就是系统设置的事，不是应用的事 */
-async function testVibrate() {
+/* 上次自检结果，直接写在这行下面，不用去猜 toast 一闪而过说了什么 */
+let vibeReport = '';
+
+/* 自测入口：震不出来是系统设置的事，不是应用的事，所以要把机型现状一起显示出来 */
+async function testVibrate(long) {
   if (!Native.ready()) { toast('当前是网页预览，手机上请用安装包装'); return; }
-  const r = await Native.call('vibrate', { kind: 'done' });
-  try { if (navigator.vibrate) navigator.vibrate([0, 500, 200, 500, 200, 500]); } catch (e) {}
-  if (!r) { toast('原生没有响应，看看「运行环境」那行写的是什么'); return; }
-  if (r.ok) toast('已发出震动，没感觉就去看系统设置');
-  else if (r.reason === 'noVibrator') toast('这台设备的震动马达不可用');
-  else toast('震动被拦下了（' + (r.reason || '未知') + '）');
+  const r = await Native.call('vibrate', { kind: long ? 'long' : 'done' });
+  const s = await Native.call('status');
+  const probe = s && s.probe ? s.probe : '';
+  if (!r) {
+    vibeReport = '原生没有响应 · 看看「运行环境」那行写的是什么';
+  } else if (r.ok) {
+    vibeReport = `已发出震动（${r.path === 'alarm' || r.path === 'alarm-audio' ? '闹钟通道' : r.path === 'duration' ? '基础通道' : '默认通道'}）`
+      + (probe ? ` · ${probe}` : '');
+  } else if (r.reason === 'noVibrator') {
+    vibeReport = '这台设备没有可用的震动马达';
+  } else if (r.reason === 'noService') {
+    vibeReport = '系统不给震动服务，可能是省电模式或系统权限限制';
+  } else {
+    vibeReport = '震动被系统拦下了（' + (r.reason || '未知') + '）';
+  }
+  render();
+  toast(r && r.ok ? '已发出震动' : '没发出去，看「测试震动」下面的说明');
 }
 
 /* 计时一启动就把原生前台服务拉起来：
@@ -622,6 +639,15 @@ function longView() {
         <div class="task" data-act="testVibe"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">测试震动</p>
           <span class="t-meta">点一下，有明显震感说明倒计时提醒会正常工作</span>
+        </div></div>
+        ${vibeReport ? `<div class="task"><div class="t-body">
+          <p class="t-title" style="color:var(--ink-2)">震动自检</p>
+          <span class="t-meta">${esc(vibeReport)}</span>
+          <span class="t-meta">完全没动静就把系统「声音与振动 → 触感反馈」打开、震动强度调到中高，再试一次</span>
+        </div></div>` : ''}
+        <div class="task" data-act="testVibeLong"><div class="t-body">
+          <p class="t-title" style="color:var(--ink-2)">长震 3 秒</p>
+          <span class="t-meta">短震容易被忽略，用这个确认马达到底有没有转</span>
         </div></div>
         <div class="task" data-act="diag"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">运行环境</p>
@@ -1298,7 +1324,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (act === 'startTimer') { startTimer(el.dataset.id); return; }
     if (act === 'stopTimer') { stopTimer(); return; }
     if (act === 'overlay') { toggleBubble(); return; }
-    if (act === 'testVibe') { testVibrate(); return; }
+    if (act === 'testVibe') { testVibrate(false); return; }
+    if (act === 'testVibeLong') { testVibrate(true); return; }
     if (act === 'diag') { diagDetail(); return; }
     if (act === 'timerType') { timerUI.type = el.dataset.v; render(); return; }
     if (act === 'timerMode') { timerUI.mode = el.dataset.v; render(); return; }

@@ -185,17 +185,9 @@ public class OverlayService extends Service {
     }
 
     private void buzz() {
+        /* 统一走 Vib：按闹钟类别震，避免被系统「触感反馈」开关静音 */
         try {
-            Vibrator v = StudyTimerPlugin.pickVibrator(this);
-            if (v == null || !v.hasVibrator()) return;
-            long[] pattern = new long[]{0, 500, 200, 500, 200, 500};
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                int[] amps = new int[pattern.length];
-                for (int i = 0; i < amps.length; i++) amps[i] = (i % 2 == 1) ? 255 : 0;
-                v.vibrate(VibrationEffect.createWaveform(pattern, amps, -1));
-            } else {
-                v.vibrate(pattern, -1);
-            }
+            Vib.buzz(this, "done");
         } catch (Exception ignored) {
         }
     }

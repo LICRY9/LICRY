@@ -63,7 +63,20 @@ jobs:
       - name: 编译 Debug APK
         run: |
           chmod +x android/gradlew
-          cd android && ./gradlew assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          cd android && ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build.log
+
+      - name: 失败时把日志推到分支（方便排查）
+        if: failure()
+        continue-on-error: true
+        run: |
+          mkdir -p ci-log
+          cp /tmp/build.log ci-log/build.log 2>/dev/null || echo "no log" > ci-log/build.log
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -f ci-log/build.log
+          git commit -m "ci: build log" || true
+          git push -f origin HEAD:refs/heads/ci-log
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4

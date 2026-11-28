@@ -186,11 +186,13 @@ public class OverlayService extends Service {
 
     private void buzz() {
         try {
-            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            Vibrator v = StudyTimerPlugin.pickVibrator(this);
             if (v == null || !v.hasVibrator()) return;
-            long[] pattern = new long[]{0, 420, 220, 420, 220, 420};
+            long[] pattern = new long[]{0, 500, 200, 500, 200, 500};
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(VibrationEffect.createWaveform(pattern, -1));
+                int[] amps = new int[pattern.length];
+                for (int i = 0; i < amps.length; i++) amps[i] = (i % 2 == 1) ? 255 : 0;
+                v.vibrate(VibrationEffect.createWaveform(pattern, amps, -1));
             } else {
                 v.vibrate(pattern, -1);
             }

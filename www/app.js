@@ -4,7 +4,7 @@
    ========================================================== */
 
 const KEY = 'shangan.planner.v1';
-const APP_VER = 'v1.3';
+const APP_VER = 'v1.4';
 const DEFAULT_EXAM = '2027-12-18';
 const WD_CN = ['日', '一', '二', '三', '四', '五', '六'];
 const DEFAULT_SUBJECTS = ['政治', '英语', '数学', '专业课'];
@@ -61,12 +61,29 @@ const Native = (() => {
   };
 })();
 
-/* 只震动，不发声：自习室里不能出声 */
+/* 只震动，不发声：自习室里不能出声。
+   原生和网页两条路都试一遍——原来原生失败就直接 return，等于彻底没震。
+   同一时刻的两次震动会被系统合并，不会变双倍。 */
 function vibrate(kind) {
+  const done = kind === 'done';
+  const pattern = done ? [0, 500, 200, 500, 200, 500] : 90;
   try {
-    if (Native.ready()) { Native.call('vibrate', { kind: kind || 'tap' }); return; }
-    if (navigator.vibrate) navigator.vibrate(kind === 'done' ? [0, 380, 180, 380] : 45);
+    if (Native.ready()) Native.call('vibrate', { kind: kind || 'tap' });
   } catch (e) {}
+  try {
+    if (navigator.vibrate) navigator.vibrate(pattern);
+  } catch (e) {}
+}
+
+/* 给用户一个自测入口：震不出来就是系统设置的事，不是应用的事 */
+async function testVibrate() {
+  vibrate('done');
+  if (!Native.ready()) { toast('已触发网页震动，手机端请用应用试'); return; }
+  const r = await Native.call('vibrate', { kind: 'done' });
+  if (!r) { toast('原生没有响应'); return; }
+  if (r.ok) toast('已发出震动，没感觉就去看系统设置');
+  else if (r.reason === 'noVibrator') toast('这台设备的震动马达不可用');
+  else toast('震动被系统拦下了（' + (r.reason || '未知') + '）');
 }
 
 /* 计时一启动就把原生前台服务拉起来：
@@ -519,6 +536,10 @@ function longView() {
             ? '已开启 · 计时时会浮在屏幕上，点一下能回到应用'
             : '未开启 · 授权后计时胶囊会浮在屏幕上方，切到别的应用也看得见'}</span>
         </div></div>
+        <div class="task" data-act="testVibe"><div class="t-body">
+          <p class="t-title" style="color:var(--ink-2)">测试震动</p>
+          <span class="t-meta">点一下，有明显震感说明倒计时提醒会正常工作</span>
+        </div></div>
         <div class="task" data-act="export"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">导出备份</p>
           <span class="t-meta">换手机或重装应用前，先复制这段数据保存</span>
@@ -719,11 +740,12 @@ function finishCountdown() {
   const run = state.running;
   if (!run) return;
   const s = state.subjects.find(x => x.id === run.sid);
-  const hadOverlay = state.bubbleOn;
   const sec = flushRunning(run.targetSec);
   Native.call('stop');
   save(); render();
-  if (!hadOverlay) vibrate('done');   // 胶囊开着时服务已经震过了
+  /* 一律震。原来"胶囊开着就认为原生震过了"，可服务万一没跑起来就彻底没提示，
+     宁可偶尔多震一次，也不能漏。 */
+  vibrate('done');
   const who = s ? s.name : '';
   toast(`${who} ${run.mode === 'exam' ? '模考' : '倒计时'}结束 · ${fmtMin(sec)} 已记录`);
 }
@@ -1189,6 +1211,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (act === 'startTimer') { startTimer(el.dataset.id); return; }
     if (act === 'stopTimer') { stopTimer(); return; }
     if (act === 'overlay') { toggleBubble(); return; }
+    if (act === 'testVibe') { testVibrate(); return; }
     if (act === 'timerType') { timerUI.type = el.dataset.v; render(); return; }
     if (act === 'timerMode') { timerUI.mode = el.dataset.v; render(); return; }
     if (act === 'targetMin') {

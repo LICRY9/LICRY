@@ -153,20 +153,62 @@ public class StudyTimerPlugin extends Plugin {
     @PluginMethod
     public void vibrate(PluginCall call) {
         String kind = call.getData().optString("kind", "tap");
+        JSObject ret = new JSObject();
+        Vibrator v = null;
         try {
-            Vibrator v = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
-            if (v != null && v.hasVibrator()) {
-                long[] pattern = "done".equals(kind)
-                        ? new long[]{0, 420, 220, 420, 220, 420}
-                        : new long[]{0, 45};
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    v.vibrate(VibrationEffect.createWaveform(pattern, -1));
-                } else {
-                    v.vibrate(pattern, -1);
-                }
-            }
+            v = pickVibrator(getContext());
         } catch (Exception ignored) {
         }
-        call.resolve(new JSObject());
+        if (v == null) {
+            ret.put("ok", false);
+            ret.put("reason", "noService");
+            call.resolve(ret);
+            return;
+        }
+        boolean has = false;
+        try {
+            has = v.hasVibrator();
+        } catch (Exception ignored) {
+        }
+        if (!has) {
+            ret.put("ok", false);
+            ret.put("reason", "noVibrator");
+            call.resolve(ret);
+            return;
+        }
+        boolean done = "done".equals(kind);
+        /* 时长别太短：45ms 放在桌上、装兜里几乎感觉不到，90ms 才稳 */
+        long[] pattern = done
+                ? new long[]{0, 500, 200, 500, 200, 500}
+                : new long[]{0, 90};
+        boolean ok = false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                /* 显式给最大振幅，避免部分 ROM 默认振幅被调得很轻 */
+                int[] amps = new int[pattern.length];
+                for (int i = 0; i < amps.length; i++) amps[i] = (i % 2 == 1) ? 255 : 0;
+                v.vibrate(VibrationEffect.createWaveform(pattern, amps, -1));
+            } else {
+                v.vibrate(pattern, -1);
+            }
+            ok = true;
+        } catch (Exception e) {
+            ret.put("reason", e.getClass().getSimpleName());
+        }
+        ret.put("ok", ok);
+        call.resolve(ret);
+    }
+
+    /** 把取 Vibrator 的方式统一起来：安卓 12 以后走 VibratorManager 更可靠 */
+    static Vibrator pickVibrator(Context ctx) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                android.os.VibratorManager vm =
+                        (android.os.VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) return vm.getDefaultVibrator();
+            } catch (Exception ignored) {
+            }
+        }
+        return (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
     }
 }

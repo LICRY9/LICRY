@@ -11,3 +11,6 @@ android/capacitor-cordova-android-plugins/build/
 shots/
 *.keystore
 *.jks
+
+# 固定签名：保证后续版本能直接覆盖安装，不用卸载（卸载会清空数据）
+!android/app/shangan.jks

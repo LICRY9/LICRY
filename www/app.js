@@ -4,7 +4,7 @@
    ========================================================== */
 
 const KEY = 'shangan.planner.v1';
-const APP_VER = 'v1.6';
+const APP_VER = 'v1.7';
 const DEFAULT_EXAM = '2027-12-18';
 const WD_CN = ['日', '一', '二', '三', '四', '五', '六'];
 const DEFAULT_SUBJECTS = ['政治', '英语', '数学', '专业课'];
@@ -655,11 +655,11 @@ function longView() {
         </div></div>
         <div class="task" data-act="export"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">导出备份</p>
-          <span class="t-meta">换手机或重装应用前，先复制这段数据保存</span>
+          <span class="t-meta">卸载重装、换手机前先做这个 · 含任务、科目和学习记录</span>
         </div></div>
         <div class="task" data-act="import"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">导入备份</p>
-          <span class="t-meta">粘贴之前导出的数据，恢复任务记录</span>
+          <span class="t-meta">粘贴之前导出的数据，恢复任务与学习记录</span>
         </div></div>
       </div>
     </div>
@@ -1365,7 +1365,12 @@ document.addEventListener('DOMContentLoaded', () => {
       openSheet(`
         <div class="sheet-head">导出备份</div>
         <p class="sheet-sub">复制下面这段文字，粘贴到备忘录或发给自己保存。</p>
-        <textarea class="field" id="backupText" rows="8" style="font-size:11px;line-height:1.5">${esc(JSON.stringify({ examDate: state.examDate, tasks: state.tasks }))}</textarea>
+        <textarea class="field" id="backupText" rows="8" style="font-size:11px;line-height:1.5">${esc(JSON.stringify({
+          examDate: state.examDate,
+          tasks: state.tasks,
+          subjects: state.subjects,
+          sessions: state.sessions
+        }))}</textarea>
         <div class="sheet-actions">
           <button class="btn btn-ghost" data-close>关闭</button>
           <button class="btn btn-primary" id="copyBackup">复制</button>

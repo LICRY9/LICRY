@@ -3,3 +3,5 @@
 *.png binary
 *.bat text eol=crlf
 gradlew text eol=lf
+*.jks binary
+*.keystore binary

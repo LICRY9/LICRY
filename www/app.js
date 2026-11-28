@@ -4,7 +4,7 @@
    ========================================================== */
 
 const KEY = 'shangan.planner.v1';
-const APP_VER = 'v1.4';
+const APP_VER = 'v1.5';
 const DEFAULT_EXAM = '2027-12-18';
 const WD_CN = ['日', '一', '二', '三', '四', '五', '六'];
 const DEFAULT_SUBJECTS = ['政治', '英语', '数学', '专业课'];
@@ -30,36 +30,119 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const Native = (() => {
   /* ?native=1 只在本地预览时用来模拟原生能力，手机上不会走这条分支 */
   const stub = {
-    start: () => Promise.resolve({}), stop: () => Promise.resolve({}),
-    vibrate: () => Promise.resolve({}),
+    start: () => Promise.resolve({ granted: true, overlay: true }),
+    stop: () => Promise.resolve({}),
+    vibrate: () => Promise.resolve({ ok: true }),
     checkPermission: () => Promise.resolve({ granted: true }),
-    requestPermission: () => Promise.resolve({ granted: true })
+    requestPermission: () => Promise.resolve({ granted: true }),
+    requestNotify: () => Promise.resolve({})
   };
-  let plugin = null;
-  /* 懒检测：Capacitor 的注入时机偶尔晚于首屏脚本执行，
-     如果只在加载那一刻判断一次，按钮会永远不出现。 */
-  function ensure() {
-    if (plugin) return plugin;
+
+  /* 唯一可靠的通道：MainActivity 用 addJavascriptInterface 挂进来的对象。
+     它不依赖 Capacitor 的插件登记表（capacitor.plugins.json 里没有手写插件的位置）。 */
+  function android() {
+    try { return window.AndroidNative || null; } catch (e) { return null; }
+  }
+
+  /* 备用通道：Capacitor 插件（万一以后打成正式插件包就能用上） */
+  let plugin;
+  function pluginBridge() {
+    if (plugin !== undefined) return plugin;
+    plugin = null;
     try {
-      if (/[?&]native=1/.test(location.search)) plugin = stub;
-      else if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
-        plugin = window.Capacitor.registerPlugin('StudyTimer');
+      if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
+        const p = window.Capacitor.registerPlugin('StudyTimer');
+        if (p && typeof p.start === 'function') plugin = p;
       }
     } catch (e) { plugin = null; }
     return plugin;
   }
+
+  function callAndroid(a, name, o) {
+    try {
+      if (name === 'start') {
+        const r = a.start(JSON.stringify({
+          label: o.label, typeLabel: o.typeLabel, mode: o.mode,
+          startAt: o.startAt, targetSec: o.targetSec || 0,
+          bubble: o.bubble !== false
+        }));
+        return Promise.resolve({ granted: r === 'ok', overlay: !!a.hasOverlay(), reason: r });
+      }
+      if (name === 'stop') { a.stop(); return Promise.resolve({}); }
+      if (name === 'vibrate') {
+        const r = a.vibrate(o.kind || 'tap');
+        return Promise.resolve({ ok: r === 'ok', reason: r === 'ok' ? null : r });
+      }
+      if (name === 'checkPermission') return Promise.resolve({ granted: !!a.hasOverlay() });
+      if (name === 'requestPermission') {
+        a.openOverlaySettings();
+        return Promise.resolve({ granted: false, needUser: true });
+      }
+      if (name === 'requestNotify') { a.requestNotify(); return Promise.resolve({ granted: true }); }
+      if (name === 'status') {
+        try { return Promise.resolve(JSON.parse(a.status())); } catch (e) { return Promise.resolve(null); }
+      }
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve(null);
+  }
+
   return {
-    ready: () => !!ensure(),
+    ready: () => !!android() || !!pluginBridge() || /[?&]native=1/.test(location.search),
+    /* 诊断用：告诉页面现在走的是哪条通道 */
+    channel() {
+      if (/[?&]native=1/.test(location.search)) return 'preview';
+      if (android()) return 'android';
+      if (pluginBridge()) return 'capacitor';
+      return 'none';
+    },
     call(name, opts) {
-      const p = ensure();
-      if (!p) return Promise.resolve(null);
-      try {
-        const r = p[name](opts || {});
-        return (r && typeof r.catch === 'function') ? r.catch(() => null) : Promise.resolve(r);
-      } catch (e) { return Promise.resolve(null); }
+      const o = opts || {};
+      if (/[?&]native=1/.test(location.search)) {
+        try {
+          const r = stub[name] ? stub[name](o) : null;
+          return Promise.resolve(r);
+        } catch (e) { return Promise.resolve(null); }
+      }
+      const a = android();
+      if (a) return callAndroid(a, name, o);
+      const p = pluginBridge();
+      if (p) {
+        try {
+          const r = p[name](o);
+          return (r && typeof r.catch === 'function') ? r.catch(() => null) : Promise.resolve(r);
+        } catch (e) { return Promise.resolve(null); }
+      }
+      return Promise.resolve(null);
     }
   };
 })();
+
+/* 环境诊断：装在手机上到底通没通，直接写在设置区，不用猜 */
+let diagInfo = '';
+function diagText() {
+  if (diagInfo) return diagInfo;
+  const c = Native.channel();
+  const base = {
+    android: '原生直连 · 已连通（点一下看详情）',
+    capacitor: 'Capacitor 插件 · 已连通（点一下看详情）',
+    preview: '网页预览模式，手机上请用安装包',
+    none: '未接通原生 · 悬浮窗与震动不可用'
+  }[c] || c;
+  return base;
+}
+
+async function diagDetail() {
+  const c = Native.channel();
+  const s = await Native.call('status');
+  if (!s) {
+    diagInfo = `通道 ${c} · 原生没有响应`;
+  } else {
+    diagInfo = `通道 ${c} · 安卓 ${s.sdk} · 悬浮窗${s.overlay ? '已开' : '未开'} · 马达${s.vibrator ? '正常' : '不可用'} · 服务${s.running ? '运行中' : '已停'}`;
+  }
+  render();
+}
 
 /* 只震动，不发声：自习室里不能出声。
    原生和网页两条路都试一遍——原来原生失败就直接 return，等于彻底没震。
@@ -77,13 +160,13 @@ function vibrate(kind) {
 
 /* 给用户一个自测入口：震不出来就是系统设置的事，不是应用的事 */
 async function testVibrate() {
-  vibrate('done');
-  if (!Native.ready()) { toast('已触发网页震动，手机端请用应用试'); return; }
+  if (!Native.ready()) { toast('当前是网页预览，手机上请用安装包装'); return; }
   const r = await Native.call('vibrate', { kind: 'done' });
-  if (!r) { toast('原生没有响应'); return; }
+  try { if (navigator.vibrate) navigator.vibrate([0, 500, 200, 500, 200, 500]); } catch (e) {}
+  if (!r) { toast('原生没有响应，看看「运行环境」那行写的是什么'); return; }
   if (r.ok) toast('已发出震动，没感觉就去看系统设置');
   else if (r.reason === 'noVibrator') toast('这台设备的震动马达不可用');
-  else toast('震动被系统拦下了（' + (r.reason || '未知') + '）');
+  else toast('震动被拦下了（' + (r.reason || '未知') + '）');
 }
 
 /* 计时一启动就把原生前台服务拉起来：
@@ -114,7 +197,7 @@ function syncTimerService() {
 
 /* 计时卡上的常驻开关：开胶囊。没权限就跳系统页，回来自动续上。 */
 async function toggleBubble() {
-  if (!Native.ready()) { toast('悬浮胶囊只在手机上可用'); return; }
+  if (!Native.ready()) { toast('原生未接通，去「长期」页看「运行环境」那行'); return; }
   if (!state.notifyAsked) { state.notifyAsked = true; save(); }
   Native.call('requestNotify');   // 顺便把通知权限要了，通知栏那条才不会被吞
   if (state.bubbleOn) {
@@ -539,6 +622,10 @@ function longView() {
         <div class="task" data-act="testVibe"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">测试震动</p>
           <span class="t-meta">点一下，有明显震感说明倒计时提醒会正常工作</span>
+        </div></div>
+        <div class="task" data-act="diag"><div class="t-body">
+          <p class="t-title" style="color:var(--ink-2)">运行环境</p>
+          <span class="t-meta">${diagText()}</span>
         </div></div>
         <div class="task" data-act="export"><div class="t-body">
           <p class="t-title" style="color:var(--ink-2)">导出备份</p>
@@ -1212,6 +1299,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (act === 'stopTimer') { stopTimer(); return; }
     if (act === 'overlay') { toggleBubble(); return; }
     if (act === 'testVibe') { testVibrate(); return; }
+    if (act === 'diag') { diagDetail(); return; }
     if (act === 'timerType') { timerUI.type = el.dataset.v; render(); return; }
     if (act === 'timerMode') { timerUI.mode = el.dataset.v; render(); return; }
     if (act === 'targetMin') {

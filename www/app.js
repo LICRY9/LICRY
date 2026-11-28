@@ -8,6 +8,12 @@ const DEFAULT_EXAM = '2027-12-18';
 const WD_CN = ['日', '一', '二', '三', '四', '五', '六'];
 const DEFAULT_SUBJECTS = ['政治', '英语', '数学', '专业课'];
 const SUBJ_COLORS = ['#2E4A38', '#C08F35', '#6E8265', '#A8763E', '#3F5F4A'];
+const DEFAULT_EXAM_MIN = 180;          // 考研初试各科标准时长（分钟）
+const KIND_META = {
+  study:  { label: '学习', color: '#2E4A38' },
+  recite: { label: '背诵', color: '#C08F35' },
+  exam:   { label: '模考', color: '#8C6239' }
+};
 
 /* ---------- 工具函数 ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -18,6 +24,89 @@ const addDays = (iso, n) => { const d = fromISO(iso); d.setDate(d.getDate() + n)
 const diffDays = (a, b) => Math.round((fromISO(a) - fromISO(b)) / 86400000);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ---------- 原生桥：悬浮窗与震动（浏览器里自动降级为空操作） ---------- */
+const Native = (() => {
+  /* ?native=1 只在本地预览时用来模拟原生能力，手机上不会走这条分支 */
+  const stub = {
+    start: () => Promise.resolve({}), stop: () => Promise.resolve({}),
+    vibrate: () => Promise.resolve({}),
+    checkPermission: () => Promise.resolve({ granted: true }),
+    requestPermission: () => Promise.resolve({ granted: true })
+  };
+  let plugin = null;
+  try {
+    if (/[?&]native=1/.test(location.search)) plugin = stub;
+    else if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
+      plugin = window.Capacitor.registerPlugin('StudyTimer');
+    }
+  } catch (e) { plugin = null; }
+  return {
+    ready: () => !!plugin,
+    call(name, opts) {
+      if (!plugin) return Promise.resolve(null);
+      try {
+        const p = plugin[name](opts || {});
+        return (p && typeof p.catch === 'function') ? p.catch(() => null) : Promise.resolve(p);
+      } catch (e) { return Promise.resolve(null); }
+    }
+  };
+})();
+
+/* 只震动，不发声：自习室里不能出声 */
+function vibrate(kind) {
+  try {
+    if (Native.ready()) { Native.call('vibrate', { kind: kind || 'tap' }); return; }
+    if (navigator.vibrate) navigator.vibrate(kind === 'done' ? [0, 380, 180, 380] : 45);
+  } catch (e) {}
+}
+
+function syncOverlay() {
+  if (!Native.ready() || !state.overlayOn) return Promise.resolve();
+  const run = state.running;
+  if (!run) { Native.call('stop'); return Promise.resolve(); }
+  const s = state.subjects.find(x => x.id === run.sid);
+  return Native.call('start', {
+    label: s ? s.name : '学习',
+    startAt: run.start,
+    mode: run.mode,
+    targetSec: run.targetSec,
+    typeLabel: KIND_META[run.mode === 'exam' ? 'exam' : run.type].label
+  }).then(r => {
+    /* 权限被收回或服务起不来时，把开关回正 */
+    if (r && r.granted === false) {
+      state.overlayOn = false;
+      state.overlayPref = false;
+      save();
+      render();
+    }
+  });
+}
+
+async function toggleOverlay() {
+  if (!state.running) { toast('先开始计时，再开悬浮窗'); return; }
+  if (!Native.ready()) { toast('悬浮窗只在手机上可用'); return; }
+  if (state.overlayOn) {
+    state.overlayOn = false;
+    state.overlayPref = false;
+    save();
+    Native.call('stop');
+    render();
+    return;
+  }
+  let r = await Native.call('checkPermission');
+  if (!r || !r.granted) r = await Native.call('requestPermission');
+  if (!r || !r.granted) {
+    toast('请允许「显示在其他应用上层」后再回来点一次');
+    return;
+  }
+  state.overlayOn = true;
+  state.overlayPref = true;
+  save();
+  syncOverlay();
+  render();
+  toast('悬浮窗已开启，切到其他应用也能看到');
+}
 const $ = id => document.getElementById(id);
 
 function dayLabel(iso) {
@@ -71,9 +160,13 @@ function normalize(s) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(out.examDate || '')) out.examDate = DEFAULT_EXAM;
 
   if (Array.isArray(out.subjects)) {
-    out.subjects = out.subjects.filter(x => x && x.name).map(x => ({ id: x.id || uid(), name: String(x.name).slice(0, 8) }));
+    out.subjects = out.subjects.filter(x => x && x.name).map(x => ({
+      id: x.id || uid(),
+      name: String(x.name).slice(0, 8),
+      examMin: Math.max(5, Math.min(600, Math.round(Number(x.examMin) || DEFAULT_EXAM_MIN)))
+    }));
   } else {
-    out.subjects = DEFAULT_SUBJECTS.map(n => ({ id: uid(), name: n }));
+    out.subjects = DEFAULT_SUBJECTS.map(n => ({ id: uid(), name: n, examMin: DEFAULT_EXAM_MIN }));
   }
 
   out.sessions = Array.isArray(out.sessions)
@@ -83,13 +176,24 @@ function normalize(s) {
         sname: x.sname || '',
         start: x.start,
         sec: Math.round(x.sec),
-        manual: !!x.manual
+        manual: !!x.manual,
+        kind: KIND_META[x.kind] ? x.kind : 'study',
+        planSec: Number(x.planSec) > 0 ? Math.round(Number(x.planSec)) : 0
       }))
     : [];
 
-  out.running = (out.running && out.running.sid && out.running.start)
-    ? { sid: out.running.sid, start: out.running.start }
+  const r = out.running;
+  out.running = (r && r.sid && r.start)
+    ? {
+        sid: r.sid,
+        start: r.start,
+        type: r.type === 'recite' ? 'recite' : 'study',
+        mode: ['up', 'down', 'exam'].includes(r.mode) ? r.mode : 'up',
+        targetSec: Math.max(0, Math.round(Number(r.targetSec) || 0))
+      }
     : null;
+  out.overlayOn = !!out.overlayOn;
+  out.overlayPref = !!out.overlayPref;
 
   out.viewDate = todayISO();
   if (!['today', 'plan', 'long', 'stats'].includes(out.tab)) out.tab = 'today';
@@ -409,6 +513,15 @@ function fmtClock(sec) {
   return (h ? h + ':' : '') + pad(m) + ':' + pad(s);
 }
 
+let timerUI = { type: 'study', mode: 'up', targetMin: 45 };
+const TARGET_PRESETS = [25, 45, 60, 90, 120];
+
+function fmtLeft(sec) {
+  if (sec < 0) sec = 0;
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + ':' : '') + pad(m) + ':' + pad(s);
+}
+
 function timerCard() {
   const subjects = state.subjects;
   const todaySec = state.sessions.filter(s => sessionDay(s) === todayISO()).reduce((a, s) => a + s.sec, 0);
@@ -420,47 +533,125 @@ function timerCard() {
     </div>`;
   }
 
-  const run = state.running;
-  const cur = run ? subjects.find(s => s.id === run.sid) : null;
-  const elapsed = run ? Math.floor((Date.now() - run.start) / 1000) : 0;
+  if (state.running) return runningCard(state.running, todaySec);
 
-  const chips = subjects.map(s =>
-    `<button class="chip-sub ${run && run.sid === s.id ? 'on' : ''}" data-act="startTimer" data-id="${s.id}">${esc(s.name)}</button>`
-  ).join('');
+  const { type, mode, targetMin } = timerUI;
 
-  return `<div class="card timer ${run ? 'running' : ''}">
+  const typeSeg = `<div class="seg-xs">
+    <button class="${type === 'study' ? 'on' : ''}" data-act="timerType" data-v="study">学习</button>
+    <button class="${type === 'recite' ? 'on' : ''}" data-act="timerType" data-v="recite">背诵</button>
+  </div>`;
+
+  const modeSeg = `<div class="seg-xs">
+    <button class="${mode === 'up' ? 'on' : ''}" data-act="timerMode" data-v="up">计时</button>
+    <button class="${mode === 'down' ? 'on' : ''}" data-act="timerMode" data-v="down">倒计时</button>
+    <button class="${mode === 'exam' ? 'on' : ''}" data-act="timerMode" data-v="exam">模考</button>
+  </div>`;
+
+  const custom = !TARGET_PRESETS.includes(targetMin);
+  const picker = mode !== 'down' ? '' : `<div class="target-row">
+    ${TARGET_PRESETS.map(m => `<button class="chip-min ${m === targetMin ? 'on' : ''}" data-act="targetMin" data-v="${m}">${m} 分</button>`).join('')}
+    <button class="chip-min ${custom ? 'on' : ''}" data-act="targetMin" data-v="0">${custom ? targetMin + ' 分' : '自定义'}</button>
+  </div>`;
+
+  const chips = subjects.map(s => {
+    const tag = mode === 'exam'
+      ? `<em>${s.examMin % 60 === 0 ? Math.round(s.examMin / 60) + 'h' : s.examMin + '′'}</em>`
+      : '';
+    return `<button class="chip-sub" data-act="startTimer" data-id="${s.id}">${esc(s.name)}${tag}</button>`;
+  }).join('');
+
+  const hint = mode === 'exam'
+    ? '按各科标准时长倒计时，到点只震动，练整套卷子'
+    : mode === 'down'
+      ? '选时长，再点科目开始，到点震动提醒'
+      : (type === 'recite' ? '背完点结束，单独计入背诵时长' : '选一科开始计时，结束后自动记入数据');
+
+  return `<div class="card timer">
     <div class="timer-head">
-      <span class="timer-label">${run ? '<span class="live-dot"></span>正在学习' : '学习计时'}</span>
+      <span class="timer-label">学习计时</span>
       <span class="timer-today">今天 ${fmtMin(todaySec)}</span>
     </div>
-    ${run ? `<div class="run-row">
-      <div>
-        <span class="run-sub">${esc(cur ? cur.name : '其他')}</span>
-        <span class="run-clock" id="timerClock">${fmtClock(elapsed)}</span>
-      </div>
-      <button class="btn-stop" data-act="stopTimer">结束</button>
-    </div>` : ''}
+    <div class="timer-ctrl">${typeSeg}${modeSeg}</div>
+    ${picker}
     <div class="sub-chips">${chips}</div>
-    ${run || todaySec ? '' : '<p class="timer-hint">选一科开始计时，结束后自动记入数据</p>'}
+    <p class="timer-hint">${hint}</p>
   </div>`;
 }
-function startTimer(sid) {
-  if (state.running) flushRunning();
-  state.running = { sid, start: Date.now() };
-  save(); render();
+
+function runningCard(run, todaySec) {
+  const s = state.subjects.find(x => x.id === run.sid);
+  const elapsed = Math.floor((Date.now() - run.start) / 1000);
+  const isDown = run.mode !== 'up';
+  const remain = Math.max(0, run.targetSec - elapsed);
+  const shown = isDown ? fmtLeft(remain) : fmtClock(elapsed);
+  const kind = run.mode === 'exam' ? 'exam' : (run.type === 'recite' ? 'recite' : 'study');
+  const meta = KIND_META[kind];
+  const pct = run.targetSec ? Math.min(100, elapsed / run.targetSec * 100) : 0;
+  const modeTag = run.mode === 'exam' ? '模考' : (run.mode === 'down' ? '倒计时' : '正计时');
+
+  const ov = Native.ready()
+    ? `<button class="chip-ov ${state.overlayOn ? 'on' : ''}" data-act="overlay">${state.overlayOn ? '悬浮窗已开' : '开悬浮窗'}</button>`
+    : '';
+
+  return `<div class="card timer running">
+    <div class="timer-head">
+      <span class="timer-label"><span class="live-dot"></span>${modeTag}中 · ${esc(s ? s.name : '其他')}</span>
+      <span class="timer-today">今天 ${fmtMin(todaySec)}</span>
+    </div>
+    <div class="run-row">
+      <div>
+        <span class="run-sub">${meta.label}${isDown ? ' · 剩余' : ' · 已用'}</span>
+        <span class="run-clock ${isDown ? 'down' : ''}" id="timerClock">${shown}</span>
+      </div>
+      <button class="btn-stop" data-act="stopTimer">结束</button>
+    </div>
+    ${isDown ? `<div class="timer-bar"><i id="timerBar" style="width:${pct}%"></i></div>` : ''}
+    <div class="timer-foot">
+      ${ov}
+      <span class="timer-goal">${isDown ? '目标 ' + fmtMin(run.targetSec) : '不限时长'}</span>
+    </div>
+  </div>`;
 }
 
-function flushRunning() {
+function startTimer(sid) {
+  const s = state.subjects.find(x => x.id === sid);
+  if (!s) return;
+  if (state.running) flushRunning();
+
+  const { type, mode, targetMin } = timerUI;
+  let targetSec = 0;
+  if (mode === 'down') targetSec = Math.max(60, Math.round(targetMin * 60));
+  else if (mode === 'exam') targetSec = Math.max(60, (s.examMin || DEFAULT_EXAM_MIN) * 60);
+
+  state.running = {
+    sid,
+    start: Date.now(),
+    type: mode === 'exam' ? 'study' : type,
+    mode,
+    targetSec
+  };
+  if (state.overlayPref) state.overlayOn = true;
+  save();
+  syncOverlay();
+  render();
+  vibrate('tap');
+}
+
+function flushRunning(presetSec) {
   if (!state.running) return 0;
-  const sec = Math.round((Date.now() - state.running.start) / 1000);
-  const s = state.subjects.find(x => x.id === state.running.sid);
+  const run = state.running;
+  const sec = presetSec != null ? presetSec : Math.round((Date.now() - run.start) / 1000);
+  const s = state.subjects.find(x => x.id === run.sid);
   if (sec >= 30) {
     state.sessions.push({
       id: uid(),
-      sid: state.running.sid,
+      sid: run.sid,
       sname: s ? s.name : '其他',
-      start: state.running.start,
-      sec
+      start: run.start,
+      sec,
+      kind: run.mode === 'exam' ? 'exam' : run.type,
+      planSec: run.targetSec || 0
     });
   }
   state.running = null;
@@ -471,9 +662,40 @@ function stopTimer() {
   if (!state.running) return;
   const s = state.subjects.find(x => x.id === state.running.sid);
   const sec = flushRunning();
+  state.overlayOn = false;
+  Native.call('stop');
   save(); render();
+  vibrate('tap');
   if (sec >= 30) toast(`${s ? s.name : '学习'} · ${fmtMin(sec)} 已记录`);
   else toast('不足 30 秒，没有记录');
+}
+
+/* 倒计时/模考到点：自动记满目标时长，只震动不响铃 */
+function finishCountdown() {
+  const run = state.running;
+  if (!run) return;
+  const s = state.subjects.find(x => x.id === run.sid);
+  const hadOverlay = state.overlayOn;
+  const sec = flushRunning(run.targetSec);
+  state.overlayOn = false;
+  Native.call('stop');
+  save(); render();
+  if (!hadOverlay) vibrate('done');   // 悬浮窗开着时服务已经震过了
+  const who = s ? s.name : '';
+  toast(`${who} ${run.mode === 'exam' ? '模考' : '倒计时'}结束 · ${fmtMin(sec)} 已记录`);
+}
+
+function tickClock() {
+  const run = state.running;
+  if (!run) return;
+  const elapsed = Math.floor((Date.now() - run.start) / 1000);
+  const clock = $('timerClock');
+  if (clock) {
+    clock.textContent = run.mode === 'up' ? fmtClock(elapsed) : fmtLeft(Math.max(0, run.targetSec - elapsed));
+  }
+  const bar = $('timerBar');
+  if (bar && run.targetSec) bar.style.width = Math.min(100, elapsed / run.targetSec * 100) + '%';
+  if (run.mode !== 'up' && run.targetSec > 0 && elapsed >= run.targetSec) finishCountdown();
 }
 
 /* ---------- 数据一览 ---------- */
@@ -494,6 +716,11 @@ function sumRange(map, from, to) {
 function subjSec(sid, from, to) {
   return state.sessions
     .filter(s => s.sid === sid && sessionDay(s) >= from && sessionDay(s) <= to)
+    .reduce((a, s) => a + s.sec, 0);
+}
+function subjSecKind(sid, from, to, kinds) {
+  return state.sessions
+    .filter(s => s.sid === sid && sessionDay(s) >= from && sessionDay(s) <= to && kinds.includes(s.kind || 'study'))
     .reduce((a, s) => a + s.sec, 0);
 }
 function weekTaskStats() {
@@ -531,20 +758,49 @@ function statsView() {
   let mm = Math.round((weekSec % 3600) / 60);
   if (mm === 60) { hh++; mm = 0; }
 
-  /* 各科 */
+  /* 各科：学习 / 背诵 / 模考 三段堆叠 */
   const from = statsRange === 'day' ? today : (statsRange === 'week' ? ws : '0000-00-00');
-  const vals = state.subjects.map(s => subjSec(s.id, from, today));
-  const maxSub = Math.max(1, ...vals);
   const rangeLabel = statsRange === 'day' ? '今日' : (statsRange === 'week' ? '本周' : '累计');
 
-  const subjRows = state.subjects.map((s, i) => {
-    const v = vals[i];
-    const color = SUBJ_COLORS[i % SUBJ_COLORS.length];
+  const subjData = state.subjects.map(s => {
+    const study = subjSecKind(s.id, from, today, ['study']);
+    const recite = subjSecKind(s.id, from, today, ['recite']);
+    const exam = subjSecKind(s.id, from, today, ['exam']);
+    return { s, study, recite, exam, total: study + recite + exam };
+  });
+  const maxSub = Math.max(1, ...subjData.map(r => r.total));
+  const sumKind = k => subjData.reduce((a, r) => a + r[k], 0);
+  const studyTotal = sumKind('study'), reciteTotal = sumKind('recite'), examTotal = sumKind('exam');
+
+  const subjRows = subjData.map(r => {
+    const w = v => Math.round(v / maxSub * 100);
+    const seg = (v, c) => v ? `<i style="width:${w(v)}%;background:${c}"></i>` : '';
     return `<div class="subj-row">
-      <span class="subj-dot" style="background:${color}"></span>
-      <span class="subj-name">${esc(s.name)}</span>
-      <div class="subj-bar"><i style="width:${Math.round(v / maxSub * 100)}%;background:${color}"></i></div>
-      <span class="subj-time">${fmtMin(v)}</span>
+      <span class="subj-name wide">${esc(r.s.name)}</span>
+      <div class="subj-bar stack">${seg(r.study, KIND_META.study.color)}${seg(r.recite, KIND_META.recite.color)}${seg(r.exam, KIND_META.exam.color)}</div>
+      <span class="subj-time">${fmtMin(r.total)}</span>
+    </div>`;
+  }).join('');
+
+  /* 背诵单列 */
+  const reciteData = subjData.filter(r => r.recite > 0);
+  const reciteMax = Math.max(1, ...reciteData.map(r => r.recite));
+  const reciteList = reciteData.map(r => `<div class="rc-row">
+    <span class="rc-name">${esc(r.s.name)}</span>
+    <div class="rc-bar"><i style="width:${Math.round(r.recite / reciteMax * 100)}%"></i></div>
+    <span class="rc-time">${fmtMin(r.recite)}</span>
+  </div>`).join('');
+
+  /* 模考记录 */
+  const exams = state.sessions.filter(x => x.kind === 'exam').sort((a, b) => b.start - a.start).slice(0, 6);
+  const examRows = exams.map(e => {
+    const d = new Date(e.start);
+    const full = e.planSec > 0 && e.sec >= e.planSec * 0.95;
+    return `<div class="exam-row">
+      <span class="exam-date">${d.getMonth() + 1}/${d.getDate()}</span>
+      <span class="exam-subj">${esc(e.sname || '模考')}</span>
+      <span class="exam-dur">${fmtMin(e.sec)}</span>
+      <span class="exam-tag ${full ? 'ok' : 'warn'}">${e.planSec ? (full ? '做满' : '中断') : '完成'}</span>
     </div>`;
   }).join('');
 
@@ -615,9 +871,28 @@ function statsView() {
       </div>
       <div class="card subj-card">
         ${state.subjects.length ? subjRows : '<p class="timer-hint" style="margin:12px 0">还没有科目</p>'}
+        ${state.subjects.length ? `<div class="subj-legend">
+          <span><i style="background:var(--accent)"></i>学习 ${fmtMin(studyTotal)}</span>
+          <span><i style="background:${KIND_META.recite.color}"></i>背诵 ${fmtMin(reciteTotal)}</span>
+          ${examTotal ? `<span><i style="background:${KIND_META.exam.color}"></i>模考 ${fmtMin(examTotal)}</span>` : ''}
+        </div>` : ''}
       </div>
       <div style="display:flex;justify-content:flex-end;margin-top:6px">
         <button class="link" data-act="manual">忘了计时？补录一条</button>
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-head"><h3>背诵时长</h3><span class="count">${rangeLabel}</span><span class="line"></span></div>
+      <div class="card rc-card">
+        ${reciteList || '<p class="timer-hint" style="margin:10px 0">还没有背诵记录。计时时切到「背诵」，时长会单独统计</p>'}
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-head"><h3>模拟考试</h3><span class="line"></span></div>
+      <div class="card exam-card">
+        ${examRows || '<p class="timer-hint" style="margin:10px 0">在计时卡里选「模考」，按各科 3 小时标准时长倒计时</p>'}
       </div>
     </div>
 
@@ -796,11 +1071,17 @@ function openManual() {
 
 /* ---------- 事件 ---------- */
 document.addEventListener('DOMContentLoaded', () => {
+  let needFinish = false;
   if (state.running) {
     const el = Math.round((Date.now() - state.running.start) / 1000);
-    if (el > 36000) { state.running = null; save(); }
+    if (el > 43200) { state.running = null; save(); }          // 超过 12 小时视为异常中断
+    else if (state.running.mode !== 'up' && state.running.targetSec > 0 && el >= state.running.targetSec) {
+      needFinish = true;                                        // 后台期间已经到点
+    }
   }
   render();
+  if (needFinish) finishCountdown();
+  else if (state.running) syncOverlay();
 
   $('tabbar').addEventListener('click', e => {
     const btn = e.target.closest('.tab');
@@ -818,11 +1099,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('fab').addEventListener('click', () => openAdd(state.viewDate, 'once'));
 
-  setInterval(() => {
-    const el = $('timerClock');
-    if (!el || !state.running) return;
-    el.textContent = fmtClock(Math.floor((Date.now() - state.running.start) / 1000));
-  }, 1000);
+  setInterval(tickClock, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tickClock(); });
 
   $('view').addEventListener('click', e => {
     const el = e.target.closest('[data-act]');
@@ -854,6 +1132,25 @@ document.addEventListener('DOMContentLoaded', () => {
     if (act === 'backToday') { state.viewDate = todayISO(); save(); render(); return; }
     if (act === 'startTimer') { startTimer(el.dataset.id); return; }
     if (act === 'stopTimer') { stopTimer(); return; }
+    if (act === 'overlay') { toggleOverlay(); return; }
+    if (act === 'timerType') { timerUI.type = el.dataset.v; render(); return; }
+    if (act === 'timerMode') { timerUI.mode = el.dataset.v; render(); return; }
+    if (act === 'targetMin') {
+      const v = Number(el.dataset.v);
+      if (v > 0) { timerUI.targetMin = v; render(); }
+      else {
+        openSheet(`
+          <div class="sheet-head">自定义时长</div>
+          <p class="sheet-sub">这次准备学多久？到点会震动提醒，不会响铃。</p>
+          <input type="number" class="field" id="customMin" value="${timerUI.targetMin}" min="5" max="300" inputmode="numeric" />
+          <div class="sheet-actions">
+            <button class="btn btn-ghost" data-close>取消</button>
+            <button class="btn btn-primary" id="saveCustomMin">确定</button>
+          </div>
+        `);
+      }
+      return;
+    }
     if (act === 'range') { statsRange = el.dataset.range; render(); return; }
     if (act === 'manual') { openManual(); return; }
     if (act === 'subjects') { openSubjects(); return; }
@@ -934,6 +1231,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.target.closest('#saveExam')) {
       const v = $('examDate').value;
       if (v) { state.examDate = v; save(); closeSheet(); render(); toast('已更新'); }
+      return;
+    }
+    if (e.target.closest('#saveCustomMin')) {
+      const v = Math.max(5, Math.min(600, Math.round(Number($('customMin').value) || 45)));
+      timerUI.targetMin = v;
+      closeSheet(); render();
       return;
     }
     if (e.target.closest('#copyBackup')) {

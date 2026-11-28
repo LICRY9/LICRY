@@ -466,6 +466,34 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 }
 .btn-stop:active { opacity: .82; }
 
+/* 计时模式：学习/背诵 + 计时/倒计时/模考 */
+.timer-ctrl { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }
+.seg-xs { display: flex; gap: 2px; background: var(--bg); border-radius: 8px; padding: 2px; }
+.seg-xs button {
+  border: 0; background: none; font-family: inherit; font-size: 11.5px;
+  color: var(--ink-3); padding: 5px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+}
+.seg-xs button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(60, 50, 30, .06); }
+
+.target-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 9px; }
+.chip-min {
+  border: 1px dashed var(--line); background: transparent; color: var(--ink-2);
+  font-family: inherit; font-size: 11.5px; padding: 6px 10px; border-radius: 8px; cursor: pointer;
+}
+.chip-min.on { border-style: solid; border-color: var(--gold-2); background: var(--gold-soft); color: #6B4A12; }
+
+.timer-bar { height: 5px; background: var(--line-soft); border-radius: 99px; overflow: hidden; margin-top: 12px; }
+.timer-bar i { display: block; height: 100%; background: var(--gold-2); border-radius: 99px; transition: width .3s linear; }
+
+.timer-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 11px; }
+.chip-ov {
+  border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+  font-family: inherit; font-size: 11.5px; padding: 6px 11px; border-radius: 8px; cursor: pointer;
+}
+.chip-ov.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.timer-goal { font-size: 11.5px; color: var(--ink-3); }
+.run-clock.down { color: var(--gold); }
+
 /* ---------- 数据页 ---------- */
 .hero {
   background: var(--accent); color: #F1E9D5;
@@ -495,12 +523,41 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .subj-row { display: flex; align-items: center; gap: 9px; padding: 9px 0; }
 .subj-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; }
 .subj-name { font-size: 12.5px; width: 50px; flex: none; color: var(--ink-2); }
+.subj-name.wide { width: 56px; }
+.chip-sub em { font-style: normal; font-size: 10.5px; opacity: .5; margin-left: 4px; }
 .subj-bar { flex: 1; height: 6px; background: var(--line-soft); border-radius: 99px; overflow: hidden; }
-.subj-bar i { display: block; height: 100%; border-radius: 99px; }
+.subj-bar i { display: block; height: 100%; border-radius: 1px; }
+.subj-bar.stack { display: flex; }
+.subj-bar.stack i { flex: none; }
 .subj-time {
   width: 66px; text-align: right; flex: none;
   font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums;
 }
+.subj-legend {
+  display: flex; gap: 12px; flex-wrap: wrap;
+  padding: 10px 0 4px; margin-top: 2px; border-top: 1px solid var(--line-soft);
+}
+.subj-legend span { font-size: 11px; color: var(--ink-3); display: flex; align-items: center; gap: 5px; }
+.subj-legend i { width: 6px; height: 6px; border-radius: 2px; display: block; }
+
+/* 背诵单列 */
+.rc-card { padding: 6px 15px 10px; }
+.rc-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; }
+.rc-name { font-size: 12.5px; width: 50px; flex: none; color: var(--ink-2); }
+.rc-bar { flex: 1; height: 6px; background: var(--line-soft); border-radius: 99px; overflow: hidden; }
+.rc-bar i { display: block; height: 100%; background: var(--gold-2); border-radius: 99px; }
+.rc-time { width: 78px; text-align: right; flex: none; font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+/* 模考记录 */
+.exam-card { padding: 6px 15px 10px; }
+.exam-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
+.exam-row:last-child { border-bottom: 0; }
+.exam-date { font-size: 11.5px; color: var(--ink-3); width: 38px; flex: none; font-variant-numeric: tabular-nums; }
+.exam-subj { font-size: 13px; color: var(--ink); flex: 1; }
+.exam-dur { font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.exam-tag { font-size: 10.5px; padding: 3px 7px; border-radius: 6px; flex: none; }
+.exam-tag.ok { background: var(--accent-soft); color: var(--accent); }
+.exam-tag.warn { background: var(--gold-soft); color: #8A5A1C; }
 
 .chart-card { padding: 14px 15px 12px; }
 .chart-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }

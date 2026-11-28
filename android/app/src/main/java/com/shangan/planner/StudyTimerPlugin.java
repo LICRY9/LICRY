@@ -1,0 +1,137 @@
+package com.shangan.planner;
+
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.Settings;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+@CapacitorPlugin(name = "StudyTimer")
+public class StudyTimerPlugin extends Plugin {
+
+    /** 是否能浮在其他应用上层 */
+    private boolean canOverlay() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return Settings.canDrawOverlays(getContext());
+        }
+        return true;
+    }
+
+    @PluginMethod
+    public void checkPermission(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", canOverlay());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestPermission(PluginCall call) {
+        if (canOverlay()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        boolean opened = false;
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getContext().getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            opened = true;
+        } catch (Exception e) {
+            try {
+                Intent i2 = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                i2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i2);
+                opened = true;
+            } catch (Exception e2) {
+                opened = false;
+            }
+        }
+        if (!opened) {
+            call.reject("这个机型不支持直接跳转权限页，请到系统设置里手动打开悬浮窗权限");
+            return;
+        }
+        // 已经跳到系统设置页，用户回来后会再查一次
+        JSObject ret = new JSObject();
+        ret.put("granted", false);
+        ret.put("needUser", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void start(PluginCall call) {
+        if (!canOverlay()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", false);
+            ret.put("reason", "noOverlayPermission");
+            call.resolve(ret);
+            return;
+        }
+        JSObject d = call.getData();
+        Intent i = new Intent(getContext(), OverlayService.class);
+        i.setAction(OverlayService.ACTION_START);
+        i.putExtra("label", d.optString("label", "学习"));
+        i.putExtra("typeLabel", d.optString("typeLabel", "学习"));
+        i.putExtra("mode", d.optString("mode", "up"));
+        i.putExtra("startAt", d.optLong("startAt", System.currentTimeMillis()));
+        i.putExtra("targetSec", d.optInt("targetSec", 0));
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getContext().startForegroundService(i);
+            } else {
+                getContext().startService(i);
+            }
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            ret.put("reason", "startFailed:" + e.getClass().getSimpleName());
+            call.resolve(ret);
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stop(PluginCall call) {
+        try {
+            Intent i = new Intent(getContext(), OverlayService.class);
+            i.setAction(OverlayService.ACTION_STOP);
+            getContext().startService(i);
+        } catch (Exception ignored) {
+        }
+        call.resolve(new JSObject());
+    }
+
+    /** 只震动，不出声 */
+    @PluginMethod
+    public void vibrate(PluginCall call) {
+        String kind = call.getData().optString("kind", "tap");
+        try {
+            Vibrator v = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) {
+                long[] pattern = "done".equals(kind)
+                        ? new long[]{0, 420, 220, 420, 220, 420}
+                        : new long[]{0, 45};
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(VibrationEffect.createWaveform(pattern, -1));
+                } else {
+                    v.vibrate(pattern, -1);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        call.resolve(new JSObject());
+    }
+}
